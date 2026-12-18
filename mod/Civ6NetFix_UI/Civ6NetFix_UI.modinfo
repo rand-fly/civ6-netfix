@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Mod id="a7f3c910-6e2b-4d8a-9c51-2026c176a901" version="1">
+  <Properties>
+    <Name>Civ6 NetFix - 联机前端与局内实时诊断 UI</Name>
+    <Description>配合 Civ6 NetFix (bink2w64.dll) 将实时网络日志、Desync 诊断与控制开关集成到游戏内 UI：
+1. 局域网大厅支持指定 IP 单播探测与直连自动进房；
+2. 大厅内置“NetFix 控制台”，实时查看日志与 Desync，并切换星型拓扑 / Steam SDR；
+3. 进房界面显示实时耗时与失败诊断；
+4. 房间与局内聊天框支持 /netfix、/log、/desync、/star on/off 指令；
+5. 修复大厅重排卡顿、Mod 下载空值报错与连接状态提示。纯 UI 模组，不影响存档。</Description>
+    <Created>1797611013</Created>
+    <Teaser>游戏内实时网络日志/Desync 诊断面板、聊天框告警、直连 IP 与大厅防卡顿</Teaser>
+    <Authors>Civ6NetFix</Authors>
+    <CompatibleVersions>1.2,2.0</CompatibleVersions>
+    <AffectsSavedGames>0</AffectsSavedGames>
+    <SupportsSinglePlayer>1</SupportsSinglePlayer>
+    <SupportsMultiplayer>1</SupportsMultiplayer>
+    <SupportsHotSeat>1</SupportsHotSeat>
+  </Properties>
+  <FrontEndActions>
+    <ImportFiles id="Civ6NetFix_FrontEndUI">
+      <Properties>
+        <LoadOrder>100</LoadOrder>
+      </Properties>
+      <File>UI/FrontEnd/Multiplayer/Lobby.lua</File>
+      <File>UI/FrontEnd/Multiplayer/JoiningRoom.lua</File>
+      <File>UI/FrontEnd/Multiplayer/StagingRoom.lua</File>
+      <File>UI/Scripts/NetConnectionIconLogic.lua</File>
+    </ImportFiles>
+  </FrontEndActions>
+  <InGameActions>
+    <ImportFiles id="Civ6NetFix_InGameUI">
+      <Properties>
+        <LoadOrder>100</LoadOrder>
+      </Properties>
+      <File>UI/Popups/ChatPanel.lua</File>
+      <File>UI/Scripts/NetConnectionIconLogic.lua</File>
+    </ImportFiles>
+  </InGameActions>
+  <Files>
+    <File>UI/FrontEnd/Multiplayer/Lobby.lua</File>
+    <File>UI/FrontEnd/Multiplayer/JoiningRoom.lua</File>
+    <File>UI/FrontEnd/Multiplayer/StagingRoom.lua</File>
+    <File>UI/Popups/ChatPanel.lua</File>
+    <File>UI/Scripts/NetConnectionIconLogic.lua</File>
+  </Files>
+</Mod>

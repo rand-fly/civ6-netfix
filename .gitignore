@@ -1,0 +1,17 @@
+# Build & release artifacts
+dist/
+release/
+*.dll
+*.lib
+*.exp
+*.obj
+*.o
+*.pdb
+*.zip
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tmp
+.vscode/
