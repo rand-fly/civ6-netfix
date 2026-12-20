@@ -26,28 +26,30 @@ local millisecondsStr = Locale.Lookup( "LOC_TIME_MILLISECONDS" );
 local PING_GREAT	= 100; -- [Milliseconds] Player's ping is considered to be great (green) if under this number.
 local PING_OK		= 200; -- [Milliseconds] Player's ping is considered to be ok (yellow) if under this number.
 
-local NEG_PING_WARNING_TT = " [color:Civ6Red](异常：握手未完成/连接假死！若持续超过5秒请该玩家退房重进)[ENDCOLOR]";
-local RELAY_ZERO_MS_TT    = " (经房主中继，无直连测速)";
-local DIRECT_ZERO_MS_TT   = " (测速中/极低延迟；若长时间无法同步请重进)";
+local UNMEASURED_PING_TT = " (暂未测得直连延迟；若长时间无法就绪或卡顿可重进)";
+local RELAY_PEER_TT      = " (经房主中继，无直连测速)";
+local DIRECT_ZERO_MS_TT  = " (测速中/极低延迟)";
 
 local function ClassifyRemotePing(playerID :number, iPingTime)
 	local localID = Network.GetLocalPlayerID();
 	if (playerID == localID) then
 		return "local";
 	end
-	if (iPingTime == nil or iPingTime < 0) then
-		return "broken";
-	end
-	if (iPingTime == 0) then
+	if (iPingTime == nil or iPingTime <= 0) then
+		-- Under Star Topology (or NAT relay), non-host peers have no direct FNetLink to each other,
+		-- so FNetSession::GetPingTime returns -1 (or 0) even when fully connected via Host relay.
 		local isHost = Network.IsGameHost and Network.IsGameHost() or false;
 		local hostID = Network.GetGameHostPlayerID and Network.GetGameHostPlayerID() or -1;
 		if (not isHost) and (hostID >= 0) and (playerID ~= hostID) then
 			return "relayed";
 		end
-		if (GameConfiguration and GameConfiguration.IsLANMultiplayer and GameConfiguration.IsLANMultiplayer()) then
-			return "lan_zero";
+		if (iPingTime == 0) then
+			if (GameConfiguration and GameConfiguration.IsLANMultiplayer and GameConfiguration.IsLANMultiplayer()) then
+				return "lan_zero";
+			end
+			return "direct_zero";
 		end
-		return "direct_zero";
+		return "unmeasured";
 	end
 	return "normal";
 end
@@ -64,9 +66,7 @@ function UpdateNetConnectionIcon(playerID :number, connectIcon)
 		local pingKind = ClassifyRemotePing(playerID, iPingTime);
 		local pingStr = "";
 		if(not isLocalPlayer) then
-			if (iPingTime == nil) then
-				pingStr = " -1" .. millisecondsStr;
-			elseif (pingKind == "relayed") then
+			if (pingKind == "relayed" or pingKind == "unmeasured") then
 				pingStr = "";
 			elseif (iPingTime < 1000) then
 				pingStr = " " .. tostring(iPingTime) .. millisecondsStr;
@@ -89,9 +89,7 @@ function UpdateNetConnectionIcon(playerID :number, connectIcon)
 			else
 				-- fully connected: icon changes based on ping time and pause state.
 				if(pPlayerConfig:GetWantsPause()) then
-					if(pingKind == "broken") then -- red warning
-						connectIcon:SetString("[ICON_PausedRedPingPig]");
-					elseif(pingKind == "direct_zero") then -- yellow (measuring / 0ms direct)
+					if(pingKind == "unmeasured" or pingKind == "direct_zero") then -- yellow (measuring / unmeasured direct)
 						connectIcon:SetString("[ICON_PausedYellowPingPig]");
 					elseif(pingKind == "relayed" or pingKind == "lan_zero" or pingKind == "local" or iPingTime < PING_GREAT) then -- green
 						connectIcon:SetString("[ICON_PausedGreenPingPip]");
@@ -101,9 +99,7 @@ function UpdateNetConnectionIcon(playerID :number, connectIcon)
 						connectIcon:SetString("[ICON_PausedRedPingPig]");
 					end
 				else
-					if(pingKind == "broken") then -- red warning
-						connectIcon:SetString("[ICON_OnlineRedPingPig]");
-					elseif(pingKind == "direct_zero") then -- yellow (measuring / 0ms direct)
+					if(pingKind == "unmeasured" or pingKind == "direct_zero") then -- yellow (measuring / unmeasured direct)
 						connectIcon:SetString("[ICON_OnlineYellowPingPig]");
 					elseif(pingKind == "relayed" or pingKind == "lan_zero" or pingKind == "local" or iPingTime < PING_GREAT) then -- green
 						connectIcon:SetString("[ICON_OnlineGreenPingPip]");
@@ -114,10 +110,10 @@ function UpdateNetConnectionIcon(playerID :number, connectIcon)
 					end
 				end	
 				
-				if (pingKind == "broken") then
-					connectIcon:SetToolTipString( PlayerConnectedStr .. pingStr .. NEG_PING_WARNING_TT );
+				if (pingKind == "unmeasured") then
+					connectIcon:SetToolTipString( PlayerConnectedStr .. UNMEASURED_PING_TT );
 				elseif (pingKind == "relayed") then
-					connectIcon:SetToolTipString( PlayerConnectedStr .. RELAY_ZERO_MS_TT );
+					connectIcon:SetToolTipString( PlayerConnectedStr .. RELAY_PEER_TT );
 				elseif (pingKind == "direct_zero") then
 					connectIcon:SetToolTipString( PlayerConnectedStr .. pingStr .. DIRECT_ZERO_MS_TT );
 				else
@@ -155,17 +151,14 @@ function UpdateNetConnectionLabel(playerID :number, connectLabel :table)
 			else
 				local iPingTime = Network.GetPingTime( playerID );
 				local pingKind = ClassifyRemotePing(playerID, iPingTime);
-				if (pingKind == "broken") then
-					statusString = "[color:Civ6Red]连接异常(-1ms)[ENDCOLOR]";
-					tooltipString = PlayerConnectedStr .. NEG_PING_WARNING_TT;
+				statusString = PlayerConnectedSummaryStr;
+				if (pingKind == "unmeasured") then
+					tooltipString = PlayerConnectedStr .. UNMEASURED_PING_TT;
 				elseif (pingKind == "relayed") then
-					statusString = PlayerConnectedSummaryStr;
-					tooltipString = PlayerConnectedStr .. RELAY_ZERO_MS_TT;
+					tooltipString = PlayerConnectedStr .. RELAY_PEER_TT;
 				elseif (pingKind == "direct_zero") then
-					statusString = PlayerConnectedSummaryStr;
 					tooltipString = PlayerConnectedStr .. " 0" .. millisecondsStr .. DIRECT_ZERO_MS_TT;
 				else
-					statusString = PlayerConnectedSummaryStr;
 					tooltipString = PlayerConnectedStr;
 				end
 			end
