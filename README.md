@@ -54,3 +54,7 @@
 | `UnblockHeartbeat` / `LiftLobbyLimit` / `EnableDesyncCapture` / `PreventBackgroundThrottle` | ✅ 兼容 | 本机单边优化与诊断，零协议破坏 |
 | `FixEnetTimeoutSwitch` | ✅ 兼容 | 仅修复本机局域网 ENet 死连接永不超时清理的原版 Bug |
 | **`EnableSteamSDR=1`** | ❌ **需全员同开/同关** | 新旧 Steam 传输协议不互通！与未打补丁的原版玩家打 Steam 互联网局时，请在“NetFix 联机设置”或 INI 中关闭 `EnableSteamSDR` 并重启游戏 |
+
+## 致谢与参考
+
+- 感谢 [xaxys/injciv6](https://github.com/xaxys/injciv6)（`v0.4.0`）：原版文明 6 引擎中 `enet_protocol_check_timeouts` 超时开关失效与 `NetIntroduction::Execute` 中继路径出队遗漏这两处底层 Bug 的发现与定位均参考自该项目。
