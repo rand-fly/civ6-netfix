@@ -5,23 +5,59 @@
 
 namespace HookUtils {
 
-bool GetMainModuleTextRange(uint8_t*& base, size_t& size) {
+bool GetMainModuleSectionRange(const char* secName, uint8_t*& base, size_t& size) {
     HMODULE exe = GetModuleHandleA(nullptr);
-    if (!exe) return false;
+    if (!exe || !secName) return false;
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(exe);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(reinterpret_cast<uint8_t*>(exe) + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
 
+    const size_t nameLen = strlen(secName);
     auto* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
-        if (memcmp(sec->Name, ".text", 5) == 0) {
+        char buf[9] = {};
+        memcpy(buf, sec->Name, 8);
+        if (strlen(buf) == nameLen && memcmp(buf, secName, nameLen) == 0) {
             base = reinterpret_cast<uint8_t*>(exe) + sec->VirtualAddress;
             size = sec->Misc.VirtualSize;
             return true;
         }
     }
     return false;
+}
+
+bool GetMainModuleTextRange(uint8_t*& base, size_t& size) {
+    return GetMainModuleSectionRange(".text", base, size);
+}
+
+bool HookUniqueRdataPtr(void* targetFn, void* detour, void** origOut) {
+    if (!targetFn || !detour) return false;
+    uint8_t* rdataBase = nullptr;
+    size_t rdataSize = 0;
+    if (!GetMainModuleSectionRange(".rdata", rdataBase, rdataSize) || rdataSize < sizeof(void*)) return false;
+
+    void** slot = nullptr;
+    size_t hitCount = 0;
+    for (size_t off = 0; off + sizeof(void*) <= rdataSize; off += sizeof(void*)) {
+        auto* p = reinterpret_cast<void**>(rdataBase + off);
+        if (*p == targetFn) {
+            slot = p;
+            ++hitCount;
+            if (hitCount > 1) {
+                Logf("[HookUtils] WARN: .rdata pointer %p matched multiple slots (>1), refusing ambiguous hook!", targetFn);
+                return false;
+            }
+        }
+    }
+    if (hitCount != 1 || !slot) return false;
+
+    DWORD oldProt = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt)) return false;
+    if (origOut) *origOut = *slot;
+    InterlockedExchangePointer(slot, detour);
+    VirtualProtect(slot, sizeof(void*), oldProt, &oldProt);
+    return true;
 }
 
 uint8_t* FindPattern(const uint8_t* start, size_t len, const int* pattern, size_t patLen) {

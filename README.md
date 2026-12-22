@@ -9,9 +9,10 @@
    - 拦截 `FLANLobby` 发往 `255.255.255.255:62900~62999` 的 4 字节探测包，遍历本机所有活跃 IPv4 网卡向每个子网发送定向广播，并默认限流扫描 `62900~62909`（10 个端口）避免触发路由器广播风暴抑制；
    - **虚拟网卡 / Fake-IP 过滤**：Hook `WS2_32!gethostbyname`，自动过滤或降权 TUN Fake-IP (`198.18.0.0/15`)、APIPA (`169.254.0.0/16`)、WSL2 / Hyper-V / VMware / VirtualBox 等虚拟网卡，优先宣告真实物理网卡或联机虚拟局域网（ZeroTier / Radmin / Tailscale / WireGuard），并支持 `PreferredLanIP=` 手动指定；
    - 支持 `civ6_netfix.ini` 常驻 `DirectConnectIPs` 与 UI 动态输入直连 IP（含跨网段、虚拟局域网、公网 IP 端口映射）。
-2. **强制星型中心架构 + 修复原版广播中继包头污染 Bug**
+2. **强制星型中心架构 + 修复原版两处中继引擎 Bug**
    - Hook 局域网与 Steam 两种模式下的 `FPendingConnQueue` 非房主建连函数，跳过非房主间 P2P 打洞，立刻触发原生房主中转（`FNetRelayMgr`）；
    - **修复原版 FireWire 引擎 `BroadcastMessage` + `FNetRelayMgr` 共享缓冲区包头污染 Bug**：原版在按 `playerID = 0..63` 循环广播共享序列化缓冲区时，前序中继玩家改写包头 `m_iRelayedDestPlayerID` 后，后续直连玩家（尤其是读档换房主/房主迁移后 `HostID > 0` 的房主）未重置回 `-1`，导致房主把发给自己的 `NetRegister` 误转发给其他玩家、新人永久卡在“加入中”。补丁已常驻挂钩 `FNetRelayMgr::ResolveBroadcastTarget` 自动重置直连包头；
+   - **修复原版 `NetIntroduction` / `NetIntroductionSteam` 中继路径未出队 Bug**：挂钩 `.rdata` 唯一 vtable 槽，当已走中继的队友仍滞留在 `FPendingConnQueue` 队头时精准校验 `playerID` 并安全出队，防止 4+ 人混合中继局卡在“正在检索创建人信息”；
    - **支持在游戏大厅“NetFix 设置”弹窗及聊天框（`/star on|off`）实时热切换星型模式**（立即生效并写入 `civ6_netfix.ini`）。
 3. **Steam Networking 升级与调优**
    - 桥接废弃的 `SteamNetworking005` → 现代 Valve SDR（`SteamNetworkingMessages002` 自动接入 SDR 全球中继骨干网）；
@@ -22,8 +23,8 @@
 4. **Desync（不同步）根因捕获 + 实时直写游戏内 UI（默认不写盘）**
    - 挂钩 FireWire 引擎核心日志入口 `DefaultLogSink`（即使未开启原版全量日志也生效），所有网络事件与 Desync（`AutoArchive out of sync`、`Requesting full snapshot`、`Resync`、`Host Migration`、超时断连等）写入内存环形缓冲区，通过挂钩 `Lua_UI_GetNetworkVersion`（`UI.GetNetworkVersion`）双向桥接直接推送到游戏内 UI；
    - 默认 `EnableFileLog=0`（不往游戏目录写 `.log` 文件）；若需落盘排查，可在 `civ6_netfix.ini` 改为 `EnableFileLog=1`。
-5. **放宽局域网 ENet 断连超时**
-   - 补丁 `ENet::Protocol::checkTimeouts` 内硬编码的 `40s / 120s / 20s` 阈值，默认放宽至 `90s / 240s / 45s`（可在 INI 调整），缓解后期大存档加载或短暂卡顿被踢。
+5. **修复局域网 ENet 超时开关失效 Bug**
+   - 原版 `enet_protocol_check_timeouts` 读取了一处位于 `.bss` 永为 `0` 的未初始化全局标志位，导致局域网队友异常掉线/崩溃后永不超时清理、拖死整局。补丁将失效跳转（`74 51`）改为 2 字节 NOP（`66 90`），让原版 `40s / 120s` 死连接超时清理恢复正常工作。
 6. **禁止 Windows 后台降频与休眠（防房主切后台全房掉线）**
    - 调用 `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` 并通过 `SetProcessInformation(ProcessPowerThrottling)` 显式关闭 Windows 11 EcoQoS 效率模式限速。
 
@@ -51,5 +52,5 @@
 | `EnableMultiNicBroadcast` / `EnableDirectIP` / `FilterVirtualNicIP` | ✅ 兼容 | 仅优化本机局域网发现与 IP 宣告 |
 | `ForceStarTopology=1` | ✅ 兼容原版房主 | 自己跳过非房主 P2P；**全员都装**可彻底消灭全网 Mesh |
 | `UnblockHeartbeat` / `LiftLobbyLimit` / `EnableDesyncCapture` / `PreventBackgroundThrottle` | ✅ 兼容 | 本机单边优化与诊断，零协议破坏 |
-| `RelaxEnetTimeout` | ⚠️ 建议全员装 | 仅自己装时局域网不会早踢别人，但自己卡超时仍可能被原版房主踢 |
+| `FixEnetTimeoutSwitch` | ✅ 兼容 | 仅修复本机局域网 ENet 死连接永不超时清理的原版 Bug |
 | **`EnableSteamSDR=1`** | ❌ **需全员同开/同关** | 新旧 Steam 传输协议不互通！与未打补丁的原版玩家打 Steam 互联网局时，请在“NetFix 联机设置”或 INI 中关闭 `EnableSteamSDR` 并重启游戏 |

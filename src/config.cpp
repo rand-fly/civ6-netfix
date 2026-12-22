@@ -137,10 +137,7 @@ void LoadConfig() {
     g_cfg.enableLanDirectIp          = getInt("LAN", "EnableDirectIP", 1) != 0;
     g_cfg.filterVirtualNicIP         = getInt("LAN", "FilterVirtualNicIP", 1) != 0;
     g_cfg.preferredLanIP             = Trim(getStr("LAN", "PreferredLanIP", ""));
-    g_cfg.relaxEnetTimeout           = getInt("LAN", "RelaxEnetTimeout", 1) != 0;
-    g_cfg.enetTimeoutMinSeconds      = (std::max)(40, (std::min)(600, getInt("LAN", "EnetTimeoutMinSeconds", 90)));
-    g_cfg.enetTimeoutMaxSeconds      = (std::max)(g_cfg.enetTimeoutMinSeconds,
-                                       (std::min)(1200, getInt("LAN", "EnetTimeoutMaxSeconds", 240)));
+    g_cfg.fixEnetTimeoutSwitch       = getInt("LAN", "FixEnetTimeoutSwitch", 1) != 0;
 
     std::string ips = getStr("LAN", "DirectConnectIPs", "");
     std::lock_guard<std::mutex> lk(g_directIpMutex);
@@ -335,10 +332,9 @@ std::string GetUiStatusText(bool forLightBg) {
     const char* ipStr = g_primaryLanIp.empty() ? "自动检测" : g_primaryLanIp.c_str();
 
     snprintf(buf, sizeof(buf),
-             "版本: %s | 星型: %s | SDR: %s[NEWLINE]LAN IP: %s | 跳过P2P: %u次 | Desync: %u次[NEWLINE]LAN超时: %d~%ds | 日志: %zu条",
+             "版本: %s | 星型: %s | SDR: %s[NEWLINE]LAN IP: %s | 跳过P2P: %u次 | Desync: %u次[NEWLINE]ENet超时修复: %s | 日志: %zu条",
              exeStr, starStr.c_str(), sdrStr.c_str(), ipStr, g_relayCount.load(), g_desyncCount.load(),
-             g_cfg.relaxEnetTimeout ? g_cfg.enetTimeoutMinSeconds : 40,
-             g_cfg.relaxEnetTimeout ? g_cfg.enetTimeoutMaxSeconds : 120,
+             g_cfg.fixEnetTimeoutSwitch ? "已开启" : "已关闭",
              g_uiLogs.size());
     return std::string(buf);
 }

@@ -44,70 +44,45 @@ static void ApplyAntiThrottling() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Relax LAN ENet peer timeouts in ENet::Protocol::checkTimeouts
-//    Verified identical 1-hit AOBs on both DX11 and DX12 (1.0.12.74)
+// 2. Fix vanilla LAN ENet timeout switch in enet_protocol_check_timeouts
+//    Vanilla checks an uninitialized .bss byte that is never written anywhere
+//    in the binary (always 0 -> je 0x51 always taken), causing crashed/dead
+//    LAN peers to NEVER time out and hang the entire match.
+//    NOPing the 2-byte jump restores ENet's native 40s/120s dead-peer cleanup.
+//    Verified unique 1-hit AOB on both DX11 (0xC66551) and DX12 (0xC74A11).
 // ---------------------------------------------------------------------------
-static bool PatchU32(uint8_t* addr, uint32_t expectedOld, uint32_t newVal) {
-    uint32_t cur = 0;
-    memcpy(&cur, addr, sizeof(cur));
-    if (cur != expectedOld) return false;
-    DWORD oldProt = 0;
-    if (!VirtualProtect(addr, sizeof(newVal), PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-    memcpy(addr, &newVal, sizeof(newVal));
-    VirtualProtect(addr, sizeof(newVal), oldProt, &oldProt);
-    FlushInstructionCache(GetCurrentProcess(), addr, sizeof(newVal));
-    return true;
-}
-
-static void PatchEnetTimeouts(uint8_t* textBase, size_t textSize) {
-    if (!g_cfg.relaxEnetTimeout) {
-        Logf("[Session/ENet] Timeout relaxation disabled by config");
+static void FixEnetTimeoutSwitch(uint8_t* textBase, size_t textSize) {
+    if (!g_cfg.fixEnetTimeoutSwitch) {
+        Logf("[Session/ENet] Timeout switch fix disabled by config");
         return;
     }
 
-    const uint32_t minMs  = static_cast<uint32_t>(g_cfg.enetTimeoutMinSeconds) * 1000u;
-    const uint32_t maxMs  = static_cast<uint32_t>(g_cfg.enetTimeoutMaxSeconds) * 1000u;
-    const uint32_t halfMs = minMs / 2u;
-
-    // ENet_Max120s: 3D C0 D4 01 00 0F 83 ?? ?? ?? ?? 41 8B 40 1C 41 39 40 18 72 1B
-    static const int kMax120Pat[] = {
-        0x3D, 0xC0, 0xD4, 0x01, 0x00, 0x0F, 0x83, -1, -1, -1, -1,
-        0x41, 0x8B, 0x40, 0x1C, 0x41, 0x39, 0x40, 0x18, 0x72, 0x1B
+    static const int kEnetSwitchPat[] = {
+        0x3D, 0x00, 0x5C, 0x26, 0x05, 0x72, 0x03, 0x89, 0x4B, 0x5C,
+        0x80, 0x3D, -1, -1, -1, -1, 0x00, 0x74, 0x51,
+        0x8B, 0x4B, 0x5C, 0x85, 0xC9, 0x74, 0x4A
     };
-    uint8_t* pMax = HookUtils::FindPattern(textBase, textSize, kMax120Pat, sizeof(kMax120Pat) / sizeof(int));
-    bool okMax1 = false, okMax2 = false;
-    if (pMax) {
-        okMax1 = PatchU32(pMax + 1, 120000u, maxMs);
-        // Secondary log-branch comparison at +0xF0: 3D C0 D4 01 00 72 16
-        if (pMax[0xF0] == 0x3D && pMax[0xF5] == 0x72 && pMax[0xF6] == 0x16) {
-            okMax2 = PatchU32(pMax + 0xF1, 120000u, maxMs);
-        }
+    uint8_t* p = HookUtils::FindPattern(textBase, textSize, kEnetSwitchPat, sizeof(kEnetSwitchPat) / sizeof(int));
+    if (!p) {
+        Logf("[Session/ENet] enet_protocol_check_timeouts switch AOB not found");
+        return;
+    }
+    uint8_t* patchAddr = p + 17;
+    if (patchAddr[0] != 0x74 || patchAddr[1] != 0x51) {
+        Logf("[Session/ENet] Unexpected bytes at %p: %02X %02X", patchAddr, patchAddr[0], patchAddr[1]);
+        return;
     }
 
-    // ENet_Min40s: 81 F9 40 9C 00 00 0F 83 ?? ?? ?? ?? 49 83 78 58 00
-    static const int kMin40Pat[] = {
-        0x81, 0xF9, 0x40, 0x9C, 0x00, 0x00, 0x0F, 0x83, -1, -1, -1, -1,
-        0x49, 0x83, 0x78, 0x58, 0x00
-    };
-    uint8_t* pMin = HookUtils::FindPattern(textBase, textSize, kMin40Pat, sizeof(kMin40Pat) / sizeof(int));
-    bool okMin = pMin ? PatchU32(pMin + 2, 40000u, minMs) : false;
-
-    // ENet_Half20s: 41 81 F8 20 4E 00 00 72 26 41 B9 20 4E 00 00
-    static const int kHalf20Pat[] = {
-        0x41, 0x81, 0xF8, 0x20, 0x4E, 0x00, 0x00, 0x72, 0x26,
-        0x41, 0xB9, 0x20, 0x4E, 0x00, 0x00
-    };
-    uint8_t* pHalf = HookUtils::FindPattern(textBase, textSize, kHalf20Pat, sizeof(kHalf20Pat) / sizeof(int));
-    bool okHalf1 = false, okHalf2 = false;
-    if (pHalf) {
-        okHalf1 = PatchU32(pHalf + 3, 20000u, halfMs);
-        okHalf2 = PatchU32(pHalf + 11, 20000u, halfMs);
+    DWORD oldProt = 0;
+    if (!VirtualProtect(patchAddr, 2, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        Logf("[Session/ENet] VirtualProtect failed at %p", patchAddr);
+        return;
     }
-
-    Logf("[Session/ENet] Relaxed LAN timeouts: Min=%us (%s), Max=%us (%s/%s), Warn=%us (%s/%s)",
-         g_cfg.enetTimeoutMinSeconds, okMin ? "OK" : "MISS",
-         g_cfg.enetTimeoutMaxSeconds, okMax1 ? "OK" : "MISS", okMax2 ? "OK" : "MISS",
-         g_cfg.enetTimeoutMinSeconds / 2, okHalf1 ? "OK" : "MISS", okHalf2 ? "OK" : "MISS");
+    patchAddr[0] = 0x66;
+    patchAddr[1] = 0x90; // 2-byte NOP
+    VirtualProtect(patchAddr, 2, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), patchAddr, 2);
+    Logf("[Session/ENet] Fixed dead ENet timeout switch @ %p (74 51 -> 66 90): OK", patchAddr);
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +226,7 @@ void Install() {
     size_t textSize = 0;
     if (!HookUtils::GetMainModuleTextRange(textBase, textSize)) return;
 
-    PatchEnetTimeouts(textBase, textSize);
+    FixEnetTimeoutSwitch(textBase, textSize);
     InstallDesyncHook(textBase, textSize);
 }
 

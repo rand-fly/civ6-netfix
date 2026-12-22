@@ -2,6 +2,7 @@
 #include "config.h"
 #include "hook_utils.h"
 #include <cstdint>
+#include <cstring>
 
 namespace StarTopology {
 
@@ -34,6 +35,67 @@ static TryConnectPublicFn  g_origLanPublic  = nullptr;
 static TryConnectSteamFn   g_origSteamConn  = nullptr;
 static ResolveBroadcastTargetFn g_origResolveBroadcastTarget = nullptr;
 static PatchMessageHeaderFn g_patchMessageHeader = nullptr;
+
+// Safe relayed FPendingConnQueue::PopFront fix for NetIntroduction & NetIntroductionSteam:
+// In vanilla Civ 6, both NetIntroduction::Execute and NetIntroductionSteam::Execute jump past
+// FPendingConnQueue::PopFront whenever IsRelayedWithLocalPlayer(msg->m_iPlayerID) is true.
+// In 4+ player mixed P2P/Relay lobbies (or if NetRelay arrives before HandleFrontFailed pops),
+// the relayed peer can remain stuck at FPendingConnQueue::Front(), blocking players behind it
+// in "Retrieving Host Information" forever.
+// Unlike a blind jmp patch (which could pop a DIFFERENT peer or bind that peer's IP onto Host),
+// we hook the unique .rdata vtable slots and pop ONLY if Front()->m_playerID == msg->m_iPlayerID.
+static constexpr uintptr_t kOffIntroMsgPlayerID = 0x38;
+using NetMsgExecuteFn       = void  (__fastcall*)(void* msg, void* session);
+using SessionGetMgrFn       = void* (__fastcall*)(void* session);
+using IsRelayedWithLocalFn  = bool  (__fastcall*)(void* relayMgr, int32_t playerID);
+using PendingFrontFn        = void* (__fastcall*)(void* pendingQueue);
+using PendingPopFrontFn     = void  (__fastcall*)(void* pendingQueue, uint8_t keepConnAlive);
+
+static NetMsgExecuteFn      g_origNetIntroLan    = nullptr;
+static NetMsgExecuteFn      g_origNetIntroSteam  = nullptr;
+static IsRelayedWithLocalFn g_isRelayedWithLocal = nullptr;
+static PendingFrontFn       g_pendingFront       = nullptr;
+static PendingPopFrontFn    g_pendingPopFront    = nullptr;
+
+static void TryPopMatchingRelayedPending(void* msg, void* session, const char* tag) {
+    if (!msg || !session || !g_isRelayedWithLocal || !g_pendingFront || !g_pendingPopFront) return;
+    int32_t playerID = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(msg) + kOffIntroMsgPlayerID);
+    auto** sessionVt = *reinterpret_cast<void***>(session);
+    if (!sessionVt) return;
+
+    auto getRelayMgr = reinterpret_cast<SessionGetMgrFn>(sessionVt[0x288 / sizeof(void*)]);
+    void* relayMgr = getRelayMgr ? getRelayMgr(session) : nullptr;
+    if (!relayMgr || !g_isRelayedWithLocal(relayMgr, playerID)) return;
+
+    auto getPendingQ = reinterpret_cast<SessionGetMgrFn>(sessionVt[0x268 / sizeof(void*)]);
+    void* pendingQ = getPendingQ ? getPendingQ(session) : nullptr;
+    if (!pendingQ) return;
+
+    void* front = g_pendingFront(pendingQ);
+    if (!front) return;
+    int32_t frontPlayerID = *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(front) + kOffPlayerID);
+    if (frontPlayerID == playerID) {
+        g_pendingPopFront(pendingQ, 0); // Cancel unused direct attempt & pop matching peer
+        Logf("[Star/%s] Popped stale relayed pending connection for playerID=%d", tag, playerID);
+    }
+}
+
+static void __fastcall Hooked_NetIntroLanExecute(void* msg, void* session) {
+    if (g_origNetIntroLan) g_origNetIntroLan(msg, session);
+    TryPopMatchingRelayedPending(msg, session, "IntroLAN");
+}
+
+static void __fastcall Hooked_NetIntroSteamExecute(void* msg, void* session) {
+    if (g_origNetIntroSteam) g_origNetIntroSteam(msg, session);
+    TryPopMatchingRelayedPending(msg, session, "IntroSteam");
+}
+
+static uint8_t* ResolveRel32Call(uint8_t* callSite) {
+    if (!callSite || callSite[0] != 0xE8) return nullptr;
+    int32_t rel = 0;
+    memcpy(&rel, callSite + 1, sizeof(rel));
+    return callSite + 5 + rel;
+}
 
 // Fixes a genuine vanilla Civ 6 FireWire bug in FNetSession::BroadcastMessage + FNetRelayMgr:
 // BroadcastMessage serializes a message ONCE into a shared FStream and loops playerID = 0..63.
@@ -161,6 +223,42 @@ void Install() {
             Logf("[Star] RelayBroadcastFix(Resolve @ %p, PatchHdr @ %p): %s", resolveFn, patchHdrFn, ok ? "OK" : "FAILED");
         } else {
             Logf("[Star] RelayBroadcastFix AOB not found (resolve=%p, patchHdr=%p)", resolveFn, patchHdrFn);
+        }
+    }
+
+    // Safe relayed PopFront fix for both LAN (NetIntroduction) and Steam (NetIntroductionSteam)
+    {
+        static const int kNetIntroLanPat[] = {
+            0x48, 0x85, 0xD2, 0x0F, 0x84, 0x62, 0x03, 0x00, 0x00, 0x48, 0x8B, 0xC4, 0x55, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0xA8, 0x08, 0xFE, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0xE0, 0x02, 0x00, 0x00
+        };
+        static const int kNetIntroSteamPat[] = {
+            0x48, 0x85, 0xD2, 0x0F, 0x84, 0x58, 0x03, 0x00, 0x00, 0x48, 0x8B, 0xC4, 0x55, 0x41, 0x56, 0x41, 0x57,
+            0x48, 0x8D, 0xA8, 0x08, 0xFE, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0xE0, 0x02, 0x00, 0x00
+        };
+        uint8_t* introLan   = HookUtils::FindPattern(textBase, textSize, kNetIntroLanPat, sizeof(kNetIntroLanPat) / sizeof(int));
+        uint8_t* introSteam = HookUtils::FindPattern(textBase, textSize, kNetIntroSteamPat, sizeof(kNetIntroSteamPat) / sizeof(int));
+        if (introLan && introSteam) {
+            uint8_t* fnIsRelayed1 = ResolveRel32Call(introLan + 0x45);
+            uint8_t* fnIsRelayed2 = ResolveRel32Call(introSteam + 0x45);
+            uint8_t* fnFront1     = ResolveRel32Call(introLan + 0x83);
+            uint8_t* fnFront2     = ResolveRel32Call(introSteam + 0x83);
+            uint8_t* fnPopFront   = ResolveRel32Call(introSteam + 0x2EC);
+            if (fnIsRelayed1 && fnIsRelayed1 == fnIsRelayed2 && fnFront1 && fnFront1 == fnFront2 && fnPopFront) {
+                g_isRelayedWithLocal = reinterpret_cast<IsRelayedWithLocalFn>(fnIsRelayed1);
+                g_pendingFront       = reinterpret_cast<PendingFrontFn>(fnFront1);
+                g_pendingPopFront    = reinterpret_cast<PendingPopFrontFn>(fnPopFront);
+                bool okLan   = HookUtils::HookUniqueRdataPtr(introLan, reinterpret_cast<void*>(&Hooked_NetIntroLanExecute),
+                                                             reinterpret_cast<void**>(&g_origNetIntroLan));
+                bool okSteam = HookUtils::HookUniqueRdataPtr(introSteam, reinterpret_cast<void*>(&Hooked_NetIntroSteamExecute),
+                                                             reinterpret_cast<void**>(&g_origNetIntroSteam));
+                Logf("[Star] RelayedIntroPopFix(LAN=%s @ %p, Steam=%s @ %p)",
+                     okLan ? "OK" : "FAILED", introLan, okSteam ? "OK" : "FAILED", introSteam);
+            } else {
+                Logf("[Star] RelayedIntroPopFix helper call verification failed");
+            }
+        } else {
+            Logf("[Star] RelayedIntroPopFix AOB not found (lan=%p, steam=%p)", introLan, introSteam);
         }
     }
 }

@@ -20,9 +20,7 @@ struct NetFixConfig {
     bool enableLanDirectIp = true;
     bool filterVirtualNicIP = true;      // Filter TUN Fake-IP / Hyper-V / WSL / VMware / APIPA in gethostbyname
     std::string preferredLanIP;          // Optional explicit local IPv4 override for LAN advertising
-    bool relaxEnetTimeout = true;        // Relax LAN ENet peer timeout (40s/120s -> 90s/240s)
-    int  enetTimeoutMinSeconds = 90;
-    int  enetTimeoutMaxSeconds = 240;
+    bool fixEnetTimeoutSwitch = true;    // Fix dead .bss flag in enet_protocol_check_timeouts (restores 40s/120s cleanup)
     std::vector<DirectIpEntry> directIps; // Pre-configured + UI-entered direct IPs
 
     // [Topology]

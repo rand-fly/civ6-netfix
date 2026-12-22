@@ -82,10 +82,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             if (fileVer != "1.0.12.74" && fileVer != "unknown") {
                 Logf("[WARN] Verified target is v1.0.12.74 (detected v%s); only unique AOB matches will be patched.", fileVer.c_str());
             }
-            Logf("Config: MultiNIC=%d(ports=%d) DirectIP=%d FilterVNic=%d ENetTimeout=%d(%ds/%ds) Star=%d(LAN=%d,Steam=%d) SteamSDR=%d Heartbeat=%d LobbyLimit=%d DesyncDiag=%d AntiThrottle=%d",
+            Logf("Config: MultiNIC=%d(ports=%d) DirectIP=%d FilterVNic=%d ENetTimeoutFix=%d Star=%d(LAN=%d,Steam=%d) SteamSDR=%d Heartbeat=%d LobbyLimit=%d DesyncDiag=%d AntiThrottle=%d",
                  g_cfg.enableLanMultiNicBroadcast ? 1 : 0, g_cfg.lanBroadcastPortCount,
                  g_cfg.enableLanDirectIp ? 1 : 0, g_cfg.filterVirtualNicIP ? 1 : 0,
-                 g_cfg.relaxEnetTimeout ? 1 : 0, g_cfg.enetTimeoutMinSeconds, g_cfg.enetTimeoutMaxSeconds,
+                 g_cfg.fixEnetTimeoutSwitch ? 1 : 0,
                  g_cfg.forceStarTopology ? 1 : 0, g_cfg.forceStarOnLan ? 1 : 0, g_cfg.forceStarOnSteam ? 1 : 0,
                  g_cfg.enableSteamSdrUpgrade ? 1 : 0, g_cfg.unblockSteamHeartbeat ? 1 : 0,
                  g_cfg.liftSteamLobbyLimit ? g_cfg.steamMaxLobbies : 50,
