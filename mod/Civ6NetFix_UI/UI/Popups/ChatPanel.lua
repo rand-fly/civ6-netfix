@@ -931,7 +931,9 @@ function OnCollapsedChatPulldownChanged(newTargetType :number, newTargetID :numb
 	if tooltipText == nil then
 		local text:string = textControl:GetText();
 		Controls.ChatPull:SetToolTipString(text);
-		OnExpandedChatPulldownChanged(newTargetType, newTargetID, text);
+		if OnExpandedChatPulldownChanged ~= nil then
+			OnExpandedChatPulldownChanged(newTargetType, newTargetID, text);
+		end
 	else
 		Controls.ChatPull:SetToolTipString(tooltipText);
 	end

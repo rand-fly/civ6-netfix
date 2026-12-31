@@ -144,6 +144,67 @@ static constexpr int k_nSendNoDelay                 = 4;
 static constexpr int k_nSendReliable                = 8;
 static constexpr int k_nSendAutoRestartBrokenSession = 32;
 
+static constexpr int k_EResultOK                    = 1;
+static constexpr int k_EResultLimitExceeded         = 25;
+
+// Verified against steamclient64.dll (.data config table & CSteamNetworkingUtilsSteamClient::SetConfigValue @ slot 16)
+static constexpr int32_t k_ESteamNetworkingConfig_Global             = 1;
+static constexpr int32_t k_ESteamNetworkingConfig_Int32              = 1;
+static constexpr int32_t k_ESteamNetworkingConfig_SendBufferSize     = 9;
+static constexpr int32_t k_ESteamNetworkingConfig_SendRateMin        = 10;
+static constexpr int32_t k_ESteamNetworkingConfig_SendRateMax        = 11;
+static constexpr int32_t k_ESteamNetworkingConfig_RecvBufferSize     = 47;
+static constexpr int32_t k_ESteamNetworkingConfig_RecvBufferMessages = 48;
+
+static constexpr int32_t k_SdrSendBufferBytes   = 32 * 1024 * 1024; // 32 MB (default 512 KB overflows on Civ6 NetSnapshot!)
+static constexpr int32_t k_SdrRecvBufferBytes   = 32 * 1024 * 1024; // 32 MB (default 1 MB)
+static constexpr int32_t k_SdrRecvBufferMsgs    = 32768;            // 32768 msgs (default 1000)
+static constexpr int32_t k_SdrSendRateMinBytes  = 512 * 1024;       // 512 KB/s (default 128 KB/s)
+static constexpr int32_t k_SdrSendRateMaxBytes  = 16 * 1024 * 1024; // 16 MB/s (default 256 KB/s)
+
+static void ConfigureSdrBuffersAndRates() {
+    HMODULE hSteamApi = GetModuleHandleA("steam_api64.dll");
+    if (!hSteamApi) {
+        Logf("[SteamSDR] WARN: steam_api64.dll handle unavailable for buffer tuning");
+        return;
+    }
+    using CreateInterfaceFn = void* (__cdecl*)(const char* pszVersion);
+    auto createIf = reinterpret_cast<CreateInterfaceFn>(GetProcAddress(hSteamApi, "SteamInternal_CreateInterface"));
+    if (!createIf) {
+        Logf("[SteamSDR] WARN: SteamInternal_CreateInterface export not found");
+        return;
+    }
+    void* utils = createIf("SteamNetworkingUtils004");
+    if (!utils) {
+        Logf("[SteamSDR] WARN: SteamNetworkingUtils004 unavailable (relying on retry fallback)");
+        return;
+    }
+    auto** vtable = *reinterpret_cast<void***>(utils);
+    if (!vtable || !vtable[16]) {
+        Logf("[SteamSDR] WARN: SteamNetworkingUtils004 vtable[16] invalid");
+        return;
+    }
+
+    // Verified slot[16] (+0x80) = ISteamNetworkingUtils004::SetConfigValue
+    using SetConfigValueFn = bool (__fastcall*)(
+        void* thisPtr, int32_t eValue, int32_t eScopeType, intptr_t scopeObj, int32_t eDataType, const void* pArg);
+    auto setConfig = reinterpret_cast<SetConfigValueFn>(vtable[16]);
+
+    auto setGlobalInt32 = [&](int32_t cfg, int32_t val) -> bool {
+        return setConfig(utils, cfg, k_ESteamNetworkingConfig_Global, 0, k_ESteamNetworkingConfig_Int32, &val);
+    };
+
+    bool okSendBuf  = setGlobalInt32(k_ESteamNetworkingConfig_SendBufferSize,     k_SdrSendBufferBytes);
+    bool okRecvBuf  = setGlobalInt32(k_ESteamNetworkingConfig_RecvBufferSize,     k_SdrRecvBufferBytes);
+    bool okRecvMsgs = setGlobalInt32(k_ESteamNetworkingConfig_RecvBufferMessages, k_SdrRecvBufferMsgs);
+    // Raise SendRateMax before SendRateMin so min never exceeds max
+    bool okRateMax  = setGlobalInt32(k_ESteamNetworkingConfig_SendRateMax,        k_SdrSendRateMaxBytes);
+    bool okRateMin  = setGlobalInt32(k_ESteamNetworkingConfig_SendRateMin,        k_SdrSendRateMinBytes);
+
+    Logf("[SteamSDR] Configured buffers/rates: SendBuf=32MB(%d) RecvBuf=32MB(%d) RecvMsgs=32768(%d) Rate=512KB..16MB/s(%d/%d)",
+         okSendBuf ? 1 : 0, okRecvBuf ? 1 : 0, okRecvMsgs ? 1 : 0, okRateMin ? 1 : 0, okRateMax ? 1 : 0);
+}
+
 static inline SteamNetworkingIdentity MakeSteamIdentity(uint64_t steamID64) {
     SteamNetworkingIdentity id{};
     id.m_eType = 16; // k_ESteamNetworkingIdentityType_SteamID
@@ -265,7 +326,25 @@ public:
             }
 
             int res = m_sdr->SendMessageToUser(id, pubData, cubData, flags, nChannel);
-            if (res != 1 /* k_EResultOK */) {
+            if (res == k_EResultLimitExceeded && (flags & k_nSendReliable)) {
+                // Civ 6's FSteamTransportThread ignores SendP2PPacket()==false and frees the chunk queue.
+                // Pace briefly on buffer-full so Valve SDR's background thread can drain instead of dropping chunks.
+                static ULONGLONG s_lastRetryLogTick = 0;
+                ULONGLONG startTick = GetTickCount64();
+                int attempts = 0;
+                while (res == k_EResultLimitExceeded && (GetTickCount64() - startTick) < 10000ULL) {
+                    Sleep(attempts < 10 ? 2 : (attempts < 40 ? 5 : 10));
+                    attempts++;
+                    res = m_sdr->SendMessageToUser(id, pubData, cubData, flags, nChannel);
+                }
+                ULONGLONG now = GetTickCount64();
+                if (now - s_lastRetryLogTick > 3000) {
+                    s_lastRetryLogTick = now;
+                    Logf("[SteamSDR] Backpressure retry on reliable packet (size=%u, attempts=%d, elapsed=%llums, EResult=%d)",
+                         cubData, attempts, static_cast<unsigned long long>(now - startTick), res);
+                }
+            }
+            if (res != k_EResultOK) {
                 static ULONGLONG s_lastErrTick = 0;
                 ULONGLONG now = GetTickCount64();
                 if (now - s_lastErrTick > 3000) {
@@ -273,7 +352,7 @@ public:
                     Logf("[SteamSDR] WARN: SendMessageToUser failed (EResult=%d, size=%u, ch=%d)", res, cubData, nChannel);
                 }
             }
-            return (res == 1 /* k_EResultOK */);
+            return (res == k_EResultOK);
         }
 
         // Legacy fallback mode: still unblock 2-byte heartbeat packets on channel 0!
@@ -464,6 +543,7 @@ static void* __cdecl Hooked_FindOrCreateUserInterface(int32_t hSteamUser, const 
                     g_origFindUserIf(hSteamUser, "SteamNetworkingMessages002"));
                 if (sdrMsg) {
                     g_sdrMessages = sdrMsg;
+                    ConfigureSdrBuffersAndRates();
                     if (!g_sdrCallbacksRegistered && g_origRegCallback) {
                         g_origRegCallback(&g_sdrReqListener, k_iCbSdrSessionRequest);
                         g_origRegCallback(&g_sdrFailListener, k_iCbSdrSessionFailed);

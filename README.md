@@ -16,6 +16,7 @@
    - **支持在游戏大厅“NetFix 设置”弹窗及聊天框（`/star on|off`）实时热切换星型模式**（立即生效并写入 `civ6_netfix.ini`）。
 3. **Steam Networking 升级与调优**
    - 桥接废弃的 `SteamNetworking005` → 现代 Valve SDR（`SteamNetworkingMessages002` 自动接入 SDR 全球中继骨干网）；
+   - **SDR 大包缓冲与背压防丢片**：接入 SDR 时通过 `ISteamNetworkingUtils004::SetConfigValue` 将默认 512 KB `SendBufferSize` / 1 MB `RecvBufferSize` 提升至 **`32 MB`**、`RecvBufferMessages` 从 1000 提升至 **`32768`**、`SendRateMax` 从 256 KB/s 提升至 **`16 MB/s`**，并在可靠包遇 `k_EResultLimitExceeded` 时退避重试，彻底解决联机读档与中后期重同步发送大体积 `NetSnapshot`（>512 KB）时因文明 6 忽略发包返回值而静默丢片、全员卡死加载的问题；
    - 2 字节心跳/Ping 保活包改用 `UnreliableNoDelay` 无阻塞发送；
    - 解锁 Steam 互联网大厅默认 50 房截断至 `500` 房。
 
@@ -34,7 +35,7 @@
    - 局域网大厅右上角点击 **“直连 IP / 设置”**，支持 **“探测并刷新”** 与 **“直连并自动进房”**；
    - Steam 互联网大厅右上角点击 **“NetFix 设置”**（或在任意大厅右键 **“刷新”** 按钮），实时展示星型拓扑、Steam SDR、本机 LAN IP、跳过 P2P 次数与 Desync 计数，并可弹窗直接查看**实时网络日志**与 **Desync 记录**。
 9. **进房细粒度报错 + 实时诊断流**：进房界面每秒刷新耗时与最新底层日志行；一旦进房失败或超时，错误弹窗自动内嵌最近诊断记录，无需翻找日志文件。
-10. **准备房间 & 对局聊天框实时推送 + 本地指令**：`StagingRoom.lua` 与局内 `ChatPanel.lua` 自动本地推送 `【NetFix】` 诊断与 Desync 告警（仅自己可见），聊天框输入 `/netfix`、`/log`、`/desync`、`/star on`、`/star off`、`/clearlog` 即可实时查看或切换；并修复原版 Mod 下载期间 `StagingRoom.lua:1924` 空值刷屏报错。
+10. **准备房间 & 对局聊天框实时推送 + 本地指令**：`StagingRoom.lua` 与局内 `ChatPanel.lua` 自动本地推送 `【NetFix】` 诊断与 Desync 告警（仅自己可见），聊天框输入 `/netfix`、`/log`、`/desync`、`/star on`、`/star off`、`/clearlog` 即可实时查看或切换；并修复原版 Mod 下载期间 `StagingRoom.lua:1924` 与折叠聊天下拉框 `ChatPanel.lua:934` 两处空值报错。
 11. **准备房间 & 局内连接状态优化**：优化 `NetConnectionIconLogic.lua`，正确区分星型中继（无直连测速显示正常绿灯 + `经房主中继` 提示）与刚进房暂未测得延迟的黄灯提示，避免误报连接异常。
 
 ---
